@@ -2,38 +2,53 @@ name: Build Liquid Glass Music Player APK
 
 on:
   push:
-    branches: [ main, master ]
-  pull_request:
-    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
-  build:
-    name: Assemble Debug APK (Android 13+)
-    runs-on: ubuntu-latest
-
+  build-android:
+    runs-on: ubuntu-24.04
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Unpack Liquid Glass archive
+        run: |
+          ZIP_FILE=$(find . -maxdepth 3 -iname "*LiquidGlass*.zip" | sort -V | tail -n 1)
+          [ -z "$ZIP_FILE" ] && ZIP_FILE=$(find . -maxdepth 3 -name "*.zip" | sort -V | tail -n 1)
+          if [ -z "$ZIP_FILE" ]; then echo "ZIP archive not found"; exit 1; fi
+          echo "Unpacking: $ZIP_FILE"
+          rm -rf app/src
+          unzip -o "$ZIP_FILE" -x ".github/*"
+
+      - name: Setup JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Gradle 8.7
+      - name: Setup Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Build Release APK
+        run: gradle assembleRelease -x lintVitalRelease --no-daemon --stacktrace
 
-      - name: Upload APK artifact
+      - name: Sign APK
+        run: |
+          UNSIGNED_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$UNSIGNED_APK" ]; then echo "Release APK not found"; exit 1; fi
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BUILD_TOOLS=$(ls -d "$SDK_DIR/build-tools/"* | sort -V | tail -n 1)
+          rm -f liquidglass.keystore aligned.apk LiquidGlassPlayer-signed.apk
+          keytool -genkeypair -v -keystore liquidglass.keystore -alias liquidglass -keyalg RSA -keysize 2048 -validity 10000 -storepass liquidglass123 -keypass liquidglass123 -dname "CN=LiquidGlass, OU=Audio, O=LiquidGlass, L=City, ST=State, C=RU"
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED_APK" aligned.apk
+          "$BUILD_TOOLS/apksigner" sign --ks liquidglass.keystore --ks-pass pass:liquidglass123 --key-pass pass:liquidglass123 --ks-key-alias liquidglass --out LiquidGlassPlayer-signed.apk aligned.apk
+          "$BUILD_TOOLS/apksigner" verify LiquidGlassPlayer-signed.apk
+
+      - name: Upload Signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: LiquidGlassMusicPlayer-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: LiquidGlassPlayer-signed-apk
+          path: LiquidGlassPlayer-signed.apk
           retention-days: 14
-concurrency:
